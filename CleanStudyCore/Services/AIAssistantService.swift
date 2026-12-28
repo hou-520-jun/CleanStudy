@@ -1,0 +1,246 @@
+import Foundation
+import NaturalLanguage
+
+/// Configuration for optional external OpenAI-compatible AI endpoint.
+/// API key is intentionally NOT stored here; it lives exclusively in KeychainStore.
+public struct AIProviderConfig: Codable, Equatable, Sendable {
+    public var enabled: Bool
+    public var baseURLString: String
+    public var model: String
+
+    /// On iPhone, `localhost` points to the phone itself; for a Mac/PC Ollama server on the same Wi-Fi, use its LAN IP.
+    public init(
+        enabled: Bool = false,
+        baseURLString: String = "http://192.168.1.100:11434/v1",
+        model: String = "qwen2.5:7b"
+    ) {
+        self.enabled = enabled
+        self.baseURLString = baseURLString
+        self.model = model
+    }
+
+    public var chatCompletionsURL: URL? {
+        let trimmed = baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, var components = URLComponents(string: trimmed) else {
+            return nil
+        }
+        var path = components.path
+        while path.hasSuffix("/") {
+            path.removeLast()
+        }
+        if !path.hasSuffix("/chat/completions") {
+            path += "/chat/completions"
+        }
+        components.path = path
+        return components.url
+    }
+}
+
+public enum PromptBuilder {
+    public static func buildStudyPrompt(record: StudyRecord, question: String) -> String {
+        let bilingual = record.bilingualMarkdown
+        let trimmedQuestion = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        return """
+        以下是我刚刚在手机上截取并识别的英文学习内容（附带中文对照）：
+
+        ---
+        \(bilingual)
+        ---
+
+        我的问题：\(trimmedQuestion)
+
+        请用清晰、简洁的中文回答；如涉及重点词汇或语法，请结合上下文说明。
+        """
+    }
+}
+
+public protocol AIAssistantServiceProtocol: Sendable {
+    func answer(question: String, record: StudyRecord) async throws -> String
+}
+
+/// Deterministic, offline NLP text analyzer powered by Apple NaturalLanguage.
+/// Explicitly NOT an AI chatbot; used for local sentence splitting and content-word POS extraction.
+public final class LocalTextAnalyzer: @unchecked Sendable {
+    public init() {}
+
+    public func extractSentences(from text: String) -> [String] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let tokenizer = NLTokenizer(unit: .sentence)
+        tokenizer.string = trimmed
+        var result: [String] = []
+        tokenizer.enumerateTokens(in: trimmed.startIndex..<trimmed.endIndex) { range, _ in
+            let sentence = String(trimmed[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !sentence.isEmpty {
+                result.append(sentence)
+            }
+            return true
+        }
+        return result.isEmpty ? [trimmed] : result
+    }
+
+    public func extractVocabulary(from text: String) -> [(word: String, pos: String, snippet: String)] {
+        let sentences = extractSentences(from: text)
+        let tagger = NLTagger(tagSchemes: [.lexicalClass])
+        tagger.string = text
+
+        let stopWords: Set<String> = [
+            "the", "and", "that", "this", "with", "from", "have", "will", "would",
+            "could", "should", "about", "there", "their", "which", "when", "where",
+            "what", "were", "been", "being", "into", "than", "then", "them", "they",
+            "your", "more", "most", "some", "such", "only", "also", "very", "just"
+        ]
+
+        var seen: Set<String> = []
+        var items: [(String, String, String)] = []
+
+        let options: NLTagger.Options = [.omitWhitespace, .omitPunctuation, .omitOther]
+        tagger.enumerateTags(in: text.startIndex..<text.endIndex, unit: .word, scheme: .lexicalClass, options: options) { tag, range in
+            let token = String(text[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = token.lowercased()
+            guard token.count >= 4,
+                  !stopWords.contains(lower),
+                  lower.range(of: #"^[a-z\-]+$"#, options: .regularExpression) != nil,
+                  !seen.contains(lower) else {
+                return true
+            }
+
+            let posLabel: String
+            switch tag {
+            case .noun: posLabel = "名词"
+            case .verb: posLabel = "动词"
+            case .adjective: posLabel = "形容词"
+            case .adverb: posLabel = "副词"
+            default: return true
+            }
+
+            let context = sentences.first { $0.localizedCaseInsensitiveContains(token) } ?? ""
+            let snippet = context.count > 70 ? String(context.prefix(70)) + "..." : context
+
+            seen.insert(lower)
+            items.append((token, posLabel, snippet))
+            return items.count < 8
+        }
+        return items
+    }
+
+    public func formatLocalReport(for record: StudyRecord) -> String {
+        let original = record.fullOriginalText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !original.isEmpty else {
+            return "当前没有可分析的英文文本，请先截屏或导入一段英文内容。"
+        }
+
+        let sentences = extractSentences(from: original)
+        let keywords = extractVocabulary(from: original)
+
+        var lines: [String] = [
+            "【本地词句结构分析（非 AI 对话）】",
+            "• 段落与句数：共 \(record.segments.count) 段、\(sentences.count) 句。"
+        ]
+
+        if keywords.isEmpty {
+            lines.append("• 实词提取：暂未提取到长度 ≥ 4 的英文实词。")
+        } else {
+            lines.append("• 实词与词性标注（Apple NaturalLanguage）：")
+            for (index, item) in keywords.enumerated() {
+                lines.append("  \(index + 1). \(item.word)（\(item.pos)）" + (item.snippet.isEmpty ? "" : "\n     语境：\(item.snippet)"))
+            }
+        }
+
+        lines.append("说明：本结果仅由系统分词与词性标注生成，不提供 AI 语义推理、音标或词典释义；如需 AI 解答，请复制 Prompt 转发给外部 AI，或在配置中启用大模型接口。")
+        return lines.joined(separator: "\n")
+    }
+}
+
+public enum AIAssistantError: LocalizedError, Sendable {
+    case missingEndpoint
+    case invalidResponse(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .missingEndpoint:
+            return "未配置有效的 OpenAI 兼容接口地址。"
+        case .invalidResponse(let detail):
+            return "AI 接口响应异常：\(detail)"
+        }
+    }
+}
+
+/// Optional OpenAI-compatible AI assistant (supports keyless local Ollama or user-provided endpoint).
+public final class OpenAICompatibleAIAssistant: AIAssistantServiceProtocol, @unchecked Sendable {
+    private let config: AIProviderConfig
+    private let apiKey: String?
+    private let urlSession: URLSession
+
+    public init(config: AIProviderConfig, apiKey: String?, urlSession: URLSession = .shared) {
+        self.config = config
+        self.apiKey = apiKey
+        self.urlSession = urlSession
+    }
+
+    public func answer(question: String, record: StudyRecord) async throws -> String {
+        guard let url = config.chatCompletionsURL else {
+            throw AIAssistantError.missingEndpoint
+        }
+
+        let trimmedQuestion = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        var historyMessages = record.qaMessages
+        if let last = historyMessages.last,
+           last.role == .user,
+           last.content.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedQuestion {
+            historyMessages.removeLast()
+        }
+
+        var messages: [[String: String]] = [
+            ["role": "system", "content": "你是 CleanStudy（净学）英语学习助手，擅长用简洁清晰的中文解答英文阅读问题。"],
+            ["role": "user", "content": "以下是我正在学习的英文内容（附带中文对照）：\n\n---\n\(record.bilingualMarkdown)\n---"],
+            ["role": "assistant", "content": "好的，我已经了解这段学习内容，请随时提问。"]
+        ]
+
+        for prior in historyMessages.suffix(8) {
+            messages.append([
+                "role": prior.role == .user ? "user" : "assistant",
+                "content": prior.content
+            ])
+        }
+
+        messages.append([
+            "role": "user",
+            "content": "我的问题：\(trimmedQuestion)\n\n请用清晰、简洁的中文回答；如涉及重点词汇或语法，请结合上下文说明。"
+        ])
+
+        let payload: [String: Any] = [
+            "model": config.model,
+            "temperature": 0.4,
+            "messages": messages
+        ]
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 45
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let apiKey, !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (data, response) = try await urlSession.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw AIAssistantError.invalidResponse("无效网络响应")
+        }
+        guard (200...299).contains(http.statusCode) else {
+            let text = String(data: data, encoding: .utf8) ?? "HTTP \(http.statusCode)"
+            throw AIAssistantError.invalidResponse(text)
+        }
+
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let choices = json["choices"] as? [[String: Any]],
+              let first = choices.first,
+              let message = first["message"] as? [String: Any],
+              let content = message["content"] as? String else {
+            throw AIAssistantError.invalidResponse("响应中缺少 choices[0].message.content")
+        }
+
+        return content.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}

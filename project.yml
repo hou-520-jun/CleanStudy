@@ -1,0 +1,95 @@
+name: CleanStudy
+options:
+  bundleIdPrefix: com.cleanstudy
+  deploymentTarget:
+    iOS: "18.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+  defaultConfig: Debug
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: "YES"
+
+targets:
+  CleanStudyCore:
+    type: framework
+    platform: iOS
+    sources:
+      - path: CleanStudyCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.cleanstudy.core
+        GENERATE_INFOPLIST_FILE: "YES"
+        DEFINES_MODULE: "YES"
+
+  CleanStudy:
+    type: application
+    platform: iOS
+    sources:
+      - path: CleanStudy
+    dependencies:
+      - target: CleanStudyCore
+        embed: true
+      - target: CleanStudyShareExtension
+        embed: true
+    entitlements:
+      path: CleanStudy/CleanStudy.entitlements
+    info:
+      path: CleanStudy/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.cleanstudy.app
+        PRODUCT_NAME: CleanStudy
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1,2"
+
+  CleanStudyShareExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: CleanStudyShareExtension
+    dependencies:
+      - target: CleanStudyCore
+        embed: false
+    entitlements:
+      path: CleanStudyShareExtension/CleanStudyShareExtension.entitlements
+    info:
+      path: CleanStudyShareExtension/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.cleanstudy.app.share
+        PRODUCT_NAME: CleanStudyShareExtension
+        SKIP_INSTALL: "YES"
+        TARGETED_DEVICE_FAMILY: "1,2"
+
+  CleanStudyTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: CleanStudyTests
+    dependencies:
+      - target: CleanStudy
+      - target: CleanStudyCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.cleanstudy.tests
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/CleanStudy.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/CleanStudy"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
+schemes:
+  CleanStudy:
+    build:
+      targets:
+        CleanStudy: all
+        CleanStudyCore: all
+        CleanStudyShareExtension: all
+        CleanStudyTests: [test]
+    test:
+      targets:
+        - CleanStudyTests

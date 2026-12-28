@@ -1,0 +1,170 @@
+name: iOS Build & Test
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'CleanStudy/**'
+      - 'CleanStudyCore/**'
+      - 'CleanStudyShareExtension/**'
+      - 'CleanStudyTests/**'
+      - 'project.yml'
+      - 'scripts/verify_project.py'
+      - '.github/workflows/ios-build.yml'
+  pull_request:
+    branches: [ main, master ]
+    paths:
+      - 'CleanStudy/**'
+      - 'CleanStudyCore/**'
+      - 'CleanStudyShareExtension/**'
+      - 'CleanStudyTests/**'
+      - 'project.yml'
+      - 'scripts/verify_project.py'
+      - '.github/workflows/ios-build.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run static verification
+        run: python3 scripts/verify_project.py
+
+  build-and-test:
+    needs: static-check
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode (require Xcode 16.x, prefer 16.4)
+        run: |
+          SELECTED_XCODE=$(python3 - <<'EOF'
+          import pathlib
+          import re
+          import sys
+
+          preferred = pathlib.Path("/Applications/Xcode_16.4.app/Contents/Developer")
+          if preferred.is_dir():
+              print(preferred)
+              sys.exit(0)
+
+          candidates = []
+          for app in pathlib.Path("/Applications").glob("Xcode_16*.app"):
+              m = re.fullmatch(r"Xcode_16(?:\.(\d+))?(?:\.(\d+))?\.app", app.name)
+              dev = app / "Contents/Developer"
+              if m and dev.is_dir():
+                  minor = int(m.group(1) or 0)
+                  patch = int(m.group(2) or 0)
+                  candidates.append(((16, minor, patch), str(dev)))
+
+          if not candidates:
+              available = sorted(p.name for p in pathlib.Path("/Applications").glob("Xcode*.app"))
+              print(f"ERROR: No stable Xcode 16.x found. Available: {available}", file=sys.stderr)
+              sys.exit(1)
+
+          candidates.sort(key=lambda item: item[0], reverse=True)
+          print(candidates[0][1])
+          EOF
+          )
+          sudo xcode-select -s "$SELECTED_XCODE"
+          XCODE_VERSION=$(xcodebuild -version)
+          echo "$XCODE_VERSION"
+          if ! echo "$XCODE_VERSION" | grep -qE '^Xcode 16\.'; then
+            echo "ERROR: Expected Xcode 16.x, got: $XCODE_VERSION" >&2
+            exit 1
+          fi
+
+      - name: Install XcodeGen (if needed)
+        run: |
+          if command -v xcodegen >/dev/null 2>&1; then
+            echo "XcodeGen already installed: $(xcodegen --version)"
+          else
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
+          fi
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Select Available iOS 18 Simulator
+        run: |
+          python3 - <<'EOF'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True)
+          data = json.loads(raw)
+          devices_by_runtime = data.get("devices", {})
+
+          def ios18_version_key(runtime: str):
+              m = re.search(r"SimRuntime\.iOS-18-(\d+)", runtime)
+              return (18, int(m.group(1))) if m else (18, 0)
+
+          ios18_runtimes = sorted(
+              [r for r in devices_by_runtime if "SimRuntime.iOS-18" in r],
+              key=ios18_version_key,
+              reverse=True,
+          )
+
+          chosen = None
+          chosen_runtime = None
+          for runtime in ios18_runtimes:
+              iphones = [
+                  d for d in devices_by_runtime.get(runtime, [])
+                  if d.get("isAvailable") and "iPhone" in d.get("name", "")
+              ]
+              if not iphones:
+                  continue
+              preferred = [d for d in iphones if d.get("name") == "iPhone 16"]
+              chosen = preferred[0] if preferred else iphones[0]
+              chosen_runtime = runtime
+              break
+
+          if not chosen:
+              print("ERROR: No available iOS 18 iPhone simulator found.", file=sys.stderr)
+              print("Available runtimes:", list(devices_by_runtime.keys()), file=sys.stderr)
+              sys.exit(1)
+
+          print(f"Selected runtime: {chosen_runtime}")
+          print(f"Selected simulator: {chosen['name']} ({chosen['udid']})")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
+              env_file.write(f"SIMULATOR_UDID={chosen['udid']}\n")
+              env_file.write(f"SIMULATOR_NAME={chosen['name']}\n")
+          EOF
+
+      - name: Build and Run Unit Tests (Simulator)
+        timeout-minutes: 25
+        run: |
+          mkdir -p build
+          rm -rf build/TestResults.xcresult build/xcodebuild.log
+          set -o pipefail
+          xcodebuild test \
+            -project CleanStudy.xcodeproj \
+            -scheme CleanStudy \
+            -destination "platform=iOS Simulator,id=${SIMULATOR_UDID}" \
+            -resultBundlePath build/TestResults.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO 2>&1 | tee build/xcodebuild.log
+
+      - name: Upload Build Logs and Test Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-build-test-results
+          path: |
+            build/xcodebuild.log
+            build/TestResults.xcresult
+          if-no-files-found: warn
+          retention-days: 7
