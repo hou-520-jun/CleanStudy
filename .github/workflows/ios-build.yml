@@ -155,8 +155,10 @@ jobs:
             -scheme CleanStudy \
             -destination "platform=iOS Simulator,id=${SIMULATOR_UDID}" \
             -resultBundlePath build/TestResults.xcresult \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO 2>&1 | tee build/xcodebuild.log
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=YES \
+            DEVELOPMENT_TEAM="" 2>&1 | tee build/xcodebuild.log
 
       - name: Upload Build Logs and Test Results
         if: always()
