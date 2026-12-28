@@ -158,7 +158,8 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=YES \
-            DEVELOPMENT_TEAM="" 2>&1 | tee build/xcodebuild.log
+            DEVELOPMENT_TEAM="" \
+            ENABLE_DEBUG_DYLIB=NO 2>&1 | tee build/xcodebuild.log
 
       - name: Upload Build Logs and Test Results
         if: always()
