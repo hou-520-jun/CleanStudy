@@ -20,11 +20,29 @@ final class AIAssistantTests: XCTestCase {
         XCTAssertTrue(report.contains("1 段、1 句"))
 
         let vocab = analyzer.extractVocabulary(from: record.fullOriginalText)
-        XCTAssertFalse(vocab.isEmpty)
+        let extractedWords = Set(vocab.map { $0.word.lowercased() })
+        XCTAssertTrue(extractedWords.contains("translation"))
+        XCTAssertTrue(extractedWords.contains("personal"))
+        XCTAssertTrue(extractedWords.contains("private"))
+        XCTAssertFalse(extractedWords.contains("and"))
 
         let prompt = PromptBuilder.buildStudyPrompt(record: record, question: "请解释 private 的用法")
         XCTAssertTrue(prompt.contains("On-device translation"))
         XCTAssertTrue(prompt.contains("请解释 private 的用法"))
+    }
+
+    func testLocalTextAnalyzerFiltersLongFunctionWords() {
+        let analyzer = LocalTextAnalyzer()
+        let text = "Although there should have been something between them, privacy remains essential."
+        let vocab = analyzer.extractVocabulary(from: text)
+        let extractedWords = Set(vocab.map { $0.word.lowercased() })
+
+        XCTAssertTrue(extractedWords.contains("privacy"))
+        XCTAssertTrue(extractedWords.contains("essential"))
+        XCTAssertFalse(extractedWords.contains("although"))
+        XCTAssertFalse(extractedWords.contains("should"))
+        XCTAssertFalse(extractedWords.contains("something"))
+        XCTAssertFalse(extractedWords.contains("between"))
     }
 
     func testOpenAIConfigURLNormalization() {

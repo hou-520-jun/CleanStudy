@@ -166,6 +166,8 @@ jobs:
           plutil -p build/DerivedData/Build/Products/Debug-iphonesimulator/CleanStudy.app/Info.plist
 
       - name: Run Unit Tests (CleanStudyTests)
+        id: unit_tests
+        continue-on-error: true
         timeout-minutes: 15
         run: |
           set -o pipefail
@@ -178,11 +180,31 @@ jobs:
             -resultBundlePath build/TestResults.xcresult 2>&1 | tee build/xcodebuild.log
 
       - name: Verify Simulator Install (App + Share Extension)
+        id: sim_install
+        if: success() || steps.unit_tests.outcome == 'failure'
+        continue-on-error: true
         timeout-minutes: 5
         run: |
-          xcrun simctl boot "${SIMULATOR_UDID}" || true
-          xcrun simctl bootstatus "${SIMULATOR_UDID}" -b
-          xcrun simctl install "${SIMULATOR_UDID}" build/DerivedData/Build/Products/Debug-iphonesimulator/CleanStudy.app
+          set -o pipefail
+          {
+            xcrun simctl boot "${SIMULATOR_UDID}" || true
+            xcrun simctl bootstatus "${SIMULATOR_UDID}" -b
+            xcrun simctl install "${SIMULATOR_UDID}" build/DerivedData/Build/Products/Debug-iphonesimulator/CleanStudy.app
+            APP_CONTAINER=$(xcrun simctl get_app_container "${SIMULATOR_UDID}" com.cleanstudy.app)
+            echo "Installed app container: ${APP_CONTAINER}"
+            ls -la "${APP_CONTAINER}/PlugIns/CleanStudyShareExtension.appex"
+            plutil -p "${APP_CONTAINER}/PlugIns/CleanStudyShareExtension.appex/Info.plist"
+          } 2>&1 | tee build/simctl-install.log
+
+      - name: Finalize Verification Gate
+        if: always()
+        run: |
+          echo "unit_tests outcome: ${{ steps.unit_tests.outcome }}"
+          echo "sim_install outcome: ${{ steps.sim_install.outcome }}"
+          if [ "${{ steps.unit_tests.outcome }}" != "success" ] || [ "${{ steps.sim_install.outcome }}" != "success" ]; then
+            echo "Verification failed: unit_tests=${{ steps.unit_tests.outcome }}, sim_install=${{ steps.sim_install.outcome }}" >&2
+            exit 1
+          fi
 
       - name: Upload Build Logs and Test Results
         if: always()
@@ -192,6 +214,7 @@ jobs:
           path: |
             build/xcodebuild-build.log
             build/xcodebuild.log
+            build/simctl-install.log
             build/TestResults.xcresult
           if-no-files-found: warn
           retention-days: 7

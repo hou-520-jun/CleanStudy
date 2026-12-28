@@ -79,28 +79,47 @@ public final class LocalTextAnalyzer: @unchecked Sendable {
         return result.isEmpty ? [trimmed] : result
     }
 
-    public func extractVocabulary(from text: String) -> [(word: String, pos: String, snippet: String)] {
-        let sentences = extractSentences(from: text)
-        let tagger = NLTagger(tagSchemes: [.lexicalClass])
-        tagger.string = text
+    private static let closedClassStopWords: Set<String> = [
+        // Determiners, pronouns, demonstratives
+        "the", "that", "this", "these", "those", "them", "they", "their", "theirs",
+        "your", "yours", "ours", "hers", "himself", "herself", "itself", "themselves",
+        "someone", "somebody", "something", "anyone", "anybody", "anything",
+        "everyone", "everybody", "everything", "nothing", "nobody", "none",
+        "some", "such", "each", "every", "either", "neither", "both", "many", "much",
+        "more", "most", "other", "another", "same", "what", "which", "whom", "whose",
+        // Prepositions & conjunctions
+        "with", "from", "into", "onto", "upon", "about", "above", "across", "after",
+        "against", "along", "among", "around", "before", "behind", "below", "beneath",
+        "beside", "between", "beyond", "during", "except", "inside", "outside",
+        "through", "throughout", "toward", "towards", "under", "underneath", "until",
+        "without", "within", "than", "then", "because", "although", "though", "unless",
+        "while", "whereas", "since", "whether", "when", "where", "whenever", "wherever",
+        // Auxiliaries, modals & high-frequency structural words
+        "have", "having", "will", "would", "could", "should", "shall", "might", "must",
+        "were", "been", "being", "does", "doing", "done", "there", "here",
+        "only", "also", "very", "just", "even", "still", "already", "always", "never",
+        "often", "sometimes", "usually", "really", "quite", "rather", "almost", "enough"
+    ]
 
-        let stopWords: Set<String> = [
-            "the", "and", "that", "this", "with", "from", "have", "will", "would",
-            "could", "should", "about", "there", "their", "which", "when", "where",
-            "what", "were", "been", "being", "into", "than", "then", "them", "they",
-            "your", "more", "most", "some", "such", "only", "also", "very", "just"
-        ]
+    public func extractVocabulary(from text: String) -> [(word: String, pos: String, snippet: String)] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        let sentences = extractSentences(from: trimmed)
+        let tagger = NLTagger(tagSchemes: [.lexicalClass])
+        tagger.string = trimmed
+        tagger.setLanguage(.english, range: trimmed.startIndex..<trimmed.endIndex)
 
         var seen: Set<String> = []
         var items: [(String, String, String)] = []
 
         let options: NLTagger.Options = [.omitWhitespace, .omitPunctuation, .omitOther]
-        tagger.enumerateTags(in: text.startIndex..<text.endIndex, unit: .word, scheme: .lexicalClass, options: options) { tag, range in
-            let token = String(text[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+        tagger.enumerateTags(in: trimmed.startIndex..<trimmed.endIndex, unit: .word, scheme: .lexicalClass, options: options) { tag, range in
+            let token = String(trimmed[range]).trimmingCharacters(in: .whitespacesAndNewlines)
             let lower = token.lowercased()
             guard token.count >= 4,
-                  !stopWords.contains(lower),
-                  lower.range(of: #"^[a-z\-]+$"#, options: .regularExpression) != nil,
+                  !Self.closedClassStopWords.contains(lower),
+                  lower.range(of: #"^[a-z]+(?:-[a-z]+)*$"#, options: .regularExpression) != nil,
                   !seen.contains(lower) else {
                 return true
             }
@@ -114,14 +133,41 @@ public final class LocalTextAnalyzer: @unchecked Sendable {
             default: return true
             }
 
-            let context = sentences.first { $0.localizedCaseInsensitiveContains(token) } ?? ""
-            let snippet = context.count > 70 ? String(context.prefix(70)) + "..." : context
-
+            let snippet = makeSnippet(for: token, in: sentences)
             seen.insert(lower)
             items.append((token, posLabel, snippet))
             return items.count < 8
         }
+
+        // Fallback when iOS Simulator or devices lack downloaded MobileAsset POS models
+        // and NLTagger yields only generic tags (e.g., .otherWord).
+        if items.isEmpty {
+            let tokenizer = NLTokenizer(unit: .word)
+            tokenizer.string = trimmed
+            tokenizer.setLanguage(.english)
+            tokenizer.enumerateTokens(in: trimmed.startIndex..<trimmed.endIndex) { range, _ in
+                let token = String(trimmed[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let lower = token.lowercased()
+                guard token.count >= 4,
+                      !Self.closedClassStopWords.contains(lower),
+                      lower.range(of: #"^[a-z]+(?:-[a-z]+)*$"#, options: .regularExpression) != nil,
+                      !seen.contains(lower) else {
+                    return true
+                }
+
+                let snippet = makeSnippet(for: token, in: sentences)
+                seen.insert(lower)
+                items.append((token, "候选实词", snippet))
+                return items.count < 8
+            }
+        }
+
         return items
+    }
+
+    private func makeSnippet(for token: String, in sentences: [String]) -> String {
+        let context = sentences.first { $0.localizedCaseInsensitiveContains(token) } ?? ""
+        return context.count > 70 ? String(context.prefix(70)) + "..." : context
     }
 
     public func formatLocalReport(for record: StudyRecord) -> String {
