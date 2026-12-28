@@ -32,19 +32,20 @@ targets:
     platform: iOS
     sources:
       - path: CleanStudy
+        excludes:
+          - Info.plist
+          - CleanStudy.entitlements
     dependencies:
       - target: CleanStudyCore
         embed: true
       - target: CleanStudyShareExtension
         embed: true
-    entitlements:
-      path: CleanStudy/CleanStudy.entitlements
-    info:
-      path: CleanStudy/Info.plist
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.cleanstudy.app
         PRODUCT_NAME: CleanStudy
+        INFOPLIST_FILE: CleanStudy/Info.plist
+        CODE_SIGN_ENTITLEMENTS: CleanStudy/CleanStudy.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1,2"
 
@@ -53,17 +54,18 @@ targets:
     platform: iOS
     sources:
       - path: CleanStudyShareExtension
+        excludes:
+          - Info.plist
+          - CleanStudyShareExtension.entitlements
     dependencies:
       - target: CleanStudyCore
         embed: false
-    entitlements:
-      path: CleanStudyShareExtension/CleanStudyShareExtension.entitlements
-    info:
-      path: CleanStudyShareExtension/Info.plist
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.cleanstudy.app.share
         PRODUCT_NAME: CleanStudyShareExtension
+        INFOPLIST_FILE: CleanStudyShareExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: CleanStudyShareExtension/CleanStudyShareExtension.entitlements
         SKIP_INSTALL: "YES"
         TARGETED_DEVICE_FAMILY: "1,2"
 
@@ -73,14 +75,16 @@ targets:
     sources:
       - path: CleanStudyTests
     dependencies:
-      - target: CleanStudy
       - target: CleanStudyCore
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.cleanstudy.tests
         GENERATE_INFOPLIST_FILE: "YES"
-        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/CleanStudy.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/CleanStudy"
-        BUNDLE_LOADER: "$(TEST_HOST)"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@loader_path/Frameworks"
 
 schemes:
   CleanStudy:

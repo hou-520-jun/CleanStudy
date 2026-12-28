@@ -144,22 +144,45 @@ jobs:
               env_file.write(f"SIMULATOR_NAME={chosen['name']}\n")
           EOF
 
-      - name: Build and Run Unit Tests (Simulator)
-        timeout-minutes: 25
+      - name: Build All Targets (Simulator)
+        timeout-minutes: 15
         run: |
           mkdir -p build
-          rm -rf build/TestResults.xcresult build/xcodebuild.log
+          rm -rf build/TestResults.xcresult build/xcodebuild.log build/xcodebuild-build.log
           set -o pipefail
-          xcodebuild test \
+          xcodebuild build-for-testing \
             -project CleanStudy.xcodeproj \
             -scheme CleanStudy \
             -destination "platform=iOS Simulator,id=${SIMULATOR_UDID}" \
-            -resultBundlePath build/TestResults.xcresult \
+            -derivedDataPath build/DerivedData \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=YES \
-            DEVELOPMENT_TEAM="" \
-            ENABLE_DEBUG_DYLIB=NO 2>&1 | tee build/xcodebuild.log
+            DEVELOPMENT_TEAM="" 2>&1 | tee build/xcodebuild-build.log
+
+      - name: Inspect Built ShareExtension Info.plist
+        run: |
+          plutil -p build/DerivedData/Build/Products/Debug-iphonesimulator/CleanStudy.app/PlugIns/CleanStudyShareExtension.appex/Info.plist
+          plutil -p build/DerivedData/Build/Products/Debug-iphonesimulator/CleanStudy.app/Info.plist
+
+      - name: Run Unit Tests (CleanStudyTests)
+        timeout-minutes: 15
+        run: |
+          set -o pipefail
+          xcodebuild test-without-building \
+            -project CleanStudy.xcodeproj \
+            -scheme CleanStudy \
+            -only-testing:CleanStudyTests \
+            -destination "platform=iOS Simulator,id=${SIMULATOR_UDID}" \
+            -derivedDataPath build/DerivedData \
+            -resultBundlePath build/TestResults.xcresult 2>&1 | tee build/xcodebuild.log
+
+      - name: Verify Simulator Install (App + Share Extension)
+        timeout-minutes: 5
+        run: |
+          xcrun simctl boot "${SIMULATOR_UDID}" || true
+          xcrun simctl bootstatus "${SIMULATOR_UDID}" -b
+          xcrun simctl install "${SIMULATOR_UDID}" build/DerivedData/Build/Products/Debug-iphonesimulator/CleanStudy.app
 
       - name: Upload Build Logs and Test Results
         if: always()
@@ -167,6 +190,7 @@ jobs:
         with:
           name: ios-build-test-results
           path: |
+            build/xcodebuild-build.log
             build/xcodebuild.log
             build/TestResults.xcresult
           if-no-files-found: warn
