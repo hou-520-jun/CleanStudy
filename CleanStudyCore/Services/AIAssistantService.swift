@@ -38,19 +38,54 @@ public struct AIProviderConfig: Codable, Equatable, Sendable {
 
 public enum PromptBuilder {
     public static func buildStudyPrompt(record: StudyRecord, question: String) -> String {
-        let bilingual = record.bilingualMarkdown
+        buildPortableContextPacket(record: record, question: question)
+    }
+
+    /// Builds a self-contained, AI-agnostic context packet separating raw facts,
+    /// user-confirmed conclusions, and unverified AI outputs so any external AI can resume seamlessly.
+    public static func buildPortableContextPacket(
+        record: StudyRecord,
+        question: String,
+        targetLabel: String? = nil
+    ) -> String {
+        var sections: [String] = []
+
+        if let targetLabel, !targetLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            sections.append("请作为「\(targetLabel)」协助我继续处理以下学习/阅读任务。")
+        }
+
+        sections.append("""
+        【原始事实（不可篡改基准）】
+        \(record.bilingualMarkdown)
+        """)
+
+        let trimmedGoal = record.taskGoal.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedGoal.isEmpty {
+            sections.append("【当前任务目标】\n\(trimmedGoal)")
+        }
+
+        let trimmedSummary = record.confirmedSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedSummary.isEmpty {
+            sections.append("【用户已确认的结论与进度】\n\(trimmedSummary)")
+        }
+
+        let recentMessages = record.qaMessages.suffix(6)
+        if !recentMessages.isEmpty {
+            let historyLines = recentMessages.map { msg -> String in
+                let roleTag = msg.role == .user ? "用户" : (msg.sourceLabel ?? "AI")
+                let trustTag = msg.role == .user ? "原始提问" : (msg.trustLevel == .userConfirmed ? "用户已确认" : "AI生成·待核实")
+                return "- [\(roleTag) | \(trustTag)] \(msg.content)"
+            }
+            sections.append("【历史交流记录（请区分已确认信息与待核实 AI 回答）】\n" + historyLines.joined(separator: "\n"))
+        }
+
         let trimmedQuestion = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        return """
-        以下是我刚刚在手机上截取并识别的英文学习内容（附带中文对照）：
+        if !trimmedQuestion.isEmpty {
+            sections.append("【本次问题】\n\(trimmedQuestion)")
+        }
 
-        ---
-        \(bilingual)
-        ---
-
-        我的问题：\(trimmedQuestion)
-
-        请用清晰、简洁的中文回答；如涉及重点词汇或语法，请结合上下文说明。
-        """
+        sections.append("请基于以上原始事实与已确认结论用简洁清晰的中文回答；如指出之前待核实 AI 回答中的偏差，请明确说明。")
+        return sections.joined(separator: "\n\n")
     }
 }
 
@@ -237,10 +272,20 @@ public final class OpenAICompatibleAIAssistant: AIAssistantServiceProtocol, @unc
             historyMessages.removeLast()
         }
 
+        var contextIntro = "以下是我正在学习的英文内容（附带中文对照，属原始事实）：\n\n---\n\(record.bilingualMarkdown)\n---"
+        let trimmedGoal = record.taskGoal.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedGoal.isEmpty {
+            contextIntro += "\n\n当前任务目标：\(trimmedGoal)"
+        }
+        let trimmedSummary = record.confirmedSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedSummary.isEmpty {
+            contextIntro += "\n\n用户已确认的结论：\(trimmedSummary)"
+        }
+
         var messages: [[String: String]] = [
             ["role": "system", "content": "你是 CleanStudy（净学）英语学习助手，擅长用简洁清晰的中文解答英文阅读问题。"],
-            ["role": "user", "content": "以下是我正在学习的英文内容（附带中文对照）：\n\n---\n\(record.bilingualMarkdown)\n---"],
-            ["role": "assistant", "content": "好的，我已经了解这段学习内容，请随时提问。"]
+            ["role": "user", "content": contextIntro],
+            ["role": "assistant", "content": "好的，我已经了解这段学习内容与任务背景，请随时提问。"]
         ]
 
         for prior in historyMessages.suffix(8) {

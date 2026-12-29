@@ -19,13 +19,21 @@ public final class HistoryStore: @unchecked Sendable {
     }
 
     public func load() -> [StudyRecord] {
-        guard fileManager.fileExists(atPath: fileURL.path),
-              let data = try? Data(contentsOf: fileURL) else {
+        guard fileManager.fileExists(atPath: fileURL.path) else {
+            return []
+        }
+        var data: Data?
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        var coordinationError: NSError?
+        coordinator.coordinate(readingItemAt: fileURL, options: [], error: &coordinationError) { url in
+            data = try? Data(contentsOf: url)
+        }
+        guard let loadedData = data else {
             return []
         }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        let decoded = (try? decoder.decode([StudyRecord].self, from: data)) ?? []
+        let decoded = (try? decoder.decode([StudyRecord].self, from: loadedData)) ?? []
         return sortRecords(decoded)
     }
 
@@ -39,7 +47,50 @@ public final class HistoryStore: @unchecked Sendable {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
         let data = try encoder.encode(sorted)
-        try data.write(to: fileURL, options: .atomic)
+
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        var coordinationError: NSError?
+        var writeError: Error?
+        coordinator.coordinate(writingItemAt: fileURL, options: .forReplacing, error: &coordinationError) { url in
+            do {
+                try data.write(to: url, options: .atomic)
+            } catch {
+                writeError = error
+            }
+        }
+        if let coordinationError {
+            throw coordinationError
+        }
+        if let writeError {
+            throw writeError
+        }
+    }
+
+    @discardableResult
+    public func appendMessage(_ message: QAMessage, to recordID: UUID) throws -> [StudyRecord] {
+        var current = load()
+        if let index = current.firstIndex(where: { $0.id == recordID }) {
+            current[index].qaMessages.append(message)
+            current[index].updatedAt = Date()
+            try save(current)
+        }
+        return sortRecords(Array(current.prefix(maxRecords)))
+    }
+
+    @discardableResult
+    public func updateMessageTrustLevel(
+        recordID: UUID,
+        messageID: UUID,
+        trustLevel: KnowledgeTrustLevel
+    ) throws -> [StudyRecord] {
+        var current = load()
+        if let rIdx = current.firstIndex(where: { $0.id == recordID }),
+           let mIdx = current[rIdx].qaMessages.firstIndex(where: { $0.id == messageID }) {
+            current[rIdx].qaMessages[mIdx].trustLevel = trustLevel
+            current[rIdx].updatedAt = Date()
+            try save(current)
+        }
+        return sortRecords(Array(current.prefix(maxRecords)))
     }
 
     @discardableResult

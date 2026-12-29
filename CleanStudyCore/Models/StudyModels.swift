@@ -41,7 +41,25 @@ public struct BilingualSegment: Identifiable, Codable, Equatable, Hashable, Send
     }
 }
 
-/// A single turn in the study AI Q&A thread.
+/// Trust level of a piece of knowledge in a study/task record,
+/// keeping raw facts, unverified AI outputs, and user-confirmed conclusions strictly separate.
+public enum KnowledgeTrustLevel: String, Codable, CaseIterable, Sendable {
+    case originalFact
+    case aiGenerated
+    case userConfirmed
+    case unverifiedNote
+
+    public var displayLabel: String {
+        switch self {
+        case .originalFact: return "原始事实"
+        case .aiGenerated: return "AI 生成 · 待核实"
+        case .userConfirmed: return "用户已确认"
+        case .unverifiedNote: return "待验证笔记"
+        }
+    }
+}
+
+/// A single turn in the study AI Q&A thread (supports both API replies and backfilled external AI replies).
 public struct QAMessage: Identifiable, Codable, Equatable, Hashable, Sendable {
     public enum Role: String, Codable, Sendable {
         case user
@@ -52,17 +70,44 @@ public struct QAMessage: Identifiable, Codable, Equatable, Hashable, Sendable {
     public var role: Role
     public var content: String
     public var createdAt: Date
+    public var trustLevel: KnowledgeTrustLevel
+    public var sourceLabel: String?
 
     public init(
         id: UUID = UUID(),
         role: Role,
         content: String,
-        createdAt: Date = Date()
+        createdAt: Date = Date(),
+        trustLevel: KnowledgeTrustLevel? = nil,
+        sourceLabel: String? = nil
     ) {
         self.id = id
         self.role = role
         self.content = content
         self.createdAt = createdAt
+        self.trustLevel = trustLevel ?? (role == .user ? .originalFact : .aiGenerated)
+        self.sourceLabel = sourceLabel
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, role, content, createdAt, trustLevel, sourceLabel
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try container.decode(UUID.self, forKey: .id)
+        let role = try container.decode(Role.self, forKey: .role)
+        let content = try container.decode(String.self, forKey: .content)
+        let createdAt = try container.decode(Date.self, forKey: .createdAt)
+        let decodedTrust = try container.decodeIfPresent(KnowledgeTrustLevel.self, forKey: .trustLevel)
+        let sourceLabel = try container.decodeIfPresent(String.self, forKey: .sourceLabel)
+
+        self.id = id
+        self.role = role
+        self.content = content
+        self.createdAt = createdAt
+        self.trustLevel = decodedTrust ?? (role == .user ? .originalFact : .aiGenerated)
+        self.sourceLabel = sourceLabel
     }
 }
 
@@ -98,7 +143,7 @@ public enum CaptureSource: String, Codable, CaseIterable, Sendable {
     }
 }
 
-/// Persisted study session containing OCR segments, translations, and AI Q&A history.
+/// Persisted study/task session containing OCR segments, translations, user-owned context, and AI Q&A history.
 public struct StudyRecord: Identifiable, Codable, Equatable, Hashable, Sendable {
     public var id: UUID
     public var createdAt: Date
@@ -109,6 +154,8 @@ public struct StudyRecord: Identifiable, Codable, Equatable, Hashable, Sendable 
     public var qaMessages: [QAMessage]
     public var isPinned: Bool
     public var translationEngineLabel: String
+    public var taskGoal: String
+    public var confirmedSummary: String
 
     public init(
         id: UUID = UUID(),
@@ -119,7 +166,9 @@ public struct StudyRecord: Identifiable, Codable, Equatable, Hashable, Sendable 
         segments: [BilingualSegment],
         qaMessages: [QAMessage] = [],
         isPinned: Bool = false,
-        translationEngineLabel: String = "Apple 离线翻译"
+        translationEngineLabel: String = "Apple 离线翻译",
+        taskGoal: String = "",
+        confirmedSummary: String = ""
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -130,6 +179,35 @@ public struct StudyRecord: Identifiable, Codable, Equatable, Hashable, Sendable 
         self.qaMessages = qaMessages
         self.isPinned = isPinned
         self.translationEngineLabel = translationEngineLabel
+        self.taskGoal = taskGoal
+        self.confirmedSummary = confirmedSummary
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, createdAt, updatedAt, source, title, segments, qaMessages, isPinned, translationEngineLabel, taskGoal, confirmedSummary
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(UUID.self, forKey: .id)
+        self.createdAt = try container.decode(Date.self, forKey: .createdAt)
+        self.updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        self.source = try container.decode(CaptureSource.self, forKey: .source)
+        self.title = try container.decode(String.self, forKey: .title)
+        self.segments = try container.decode([BilingualSegment].self, forKey: .segments)
+        self.qaMessages = try container.decodeIfPresent([QAMessage].self, forKey: .qaMessages) ?? []
+        self.isPinned = try container.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+        self.translationEngineLabel = try container.decodeIfPresent(String.self, forKey: .translationEngineLabel) ?? "Apple 离线翻译"
+        self.taskGoal = try container.decodeIfPresent(String.self, forKey: .taskGoal) ?? ""
+        self.confirmedSummary = try container.decodeIfPresent(String.self, forKey: .confirmedSummary) ?? ""
+    }
+
+    public var confirmedMessages: [QAMessage] {
+        qaMessages.filter { $0.role == .assistant && $0.trustLevel == .userConfirmed }
+    }
+
+    public var unverifiedAIMessages: [QAMessage] {
+        qaMessages.filter { $0.role == .assistant && $0.trustLevel != .userConfirmed }
     }
 
     public var fullOriginalText: String {

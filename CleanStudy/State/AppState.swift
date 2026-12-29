@@ -300,12 +300,67 @@ public final class AppState {
             )
             let reply = try await assistant.answer(question: trimmed, record: record)
             if var latest = records.first(where: { $0.id == record.id }) {
-                latest.qaMessages.append(QAMessage(role: .assistant, content: reply))
+                latest.qaMessages.append(
+                    QAMessage(
+                        role: .assistant,
+                        content: reply,
+                        trustLevel: .aiGenerated,
+                        sourceLabel: "接口: \(aiConfig.model)"
+                    )
+                )
                 latest.updatedAt = Date()
                 saveRecord(latest)
             }
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    public func updateTaskContext(goal: String, confirmedSummary: String) {
+        guard var record = currentRecord else { return }
+        record.taskGoal = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+        record.confirmedSummary = confirmedSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+        record.updatedAt = Date()
+        saveRecord(record)
+        showToast("已更新任务目标与已确认结论")
+    }
+
+    public func importExternalAIReply(_ replyText: String, sourceLabel: String) {
+        guard var record = currentRecord else { return }
+        let trimmed = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            errorMessage = "回填的外部 AI 回答为空。"
+            return
+        }
+        let cleanSource = sourceLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        record.qaMessages.append(
+            QAMessage(
+                role: .assistant,
+                content: trimmed,
+                trustLevel: .aiGenerated,
+                sourceLabel: cleanSource.isEmpty ? "外部 AI" : cleanSource
+            )
+        )
+        record.updatedAt = Date()
+        saveRecord(record)
+        showToast("已回填 \(cleanSource.isEmpty ? "外部 AI" : cleanSource) 的回答")
+    }
+
+    public func toggleMessageConfirmation(messageID: UUID) {
+        guard let record = currentRecord,
+              let target = record.qaMessages.first(where: { $0.id == messageID }),
+              target.role == .assistant else { return }
+        let nextLevel: KnowledgeTrustLevel = target.trustLevel == .userConfirmed ? .aiGenerated : .userConfirmed
+        do {
+            records = try historyStore.updateMessageTrustLevel(
+                recordID: record.id,
+                messageID: messageID,
+                trustLevel: nextLevel
+            )
+            currentRecord = records.first(where: { $0.id == record.id })
+            showToast(nextLevel == .userConfirmed ? "已标记为「用户已确认」" : "已恢复为「待核实」")
+        } catch {
+            errorMessage = "更新可信状态失败：\(error.localizedDescription)"
         }
     }
 
