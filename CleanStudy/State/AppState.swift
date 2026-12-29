@@ -280,15 +280,22 @@ public final class AppState {
             errorMessage = "未启用自定义大模型接口，请点击「复制 Prompt」转发给外部 AI，或先在「配置」中接入 OpenAI 兼容接口。"
             return
         }
-        guard var record = currentRecord else { return }
+        guard let record = currentRecord else { return }
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
         let userMsg = QAMessage(role: .user, content: trimmed)
-        record.qaMessages.append(userMsg)
-        record.updatedAt = Date()
-        saveRecord(record)
+        do {
+            records = try historyStore.appendMessage(userMsg, to: record.id)
+            if let updated = records.first(where: { $0.id == record.id }) {
+                currentRecord = updated
+            }
+        } catch {
+            errorMessage = "保存提问失败：\(error.localizedDescription)"
+            return
+        }
 
+        let latestForPrompt = currentRecord ?? record
         isAskingAI = true
         errorMessage = nil
         defer { isAskingAI = false }
@@ -298,18 +305,16 @@ public final class AppState {
                 config: aiConfig,
                 apiKey: keychainStore.loadAPIKey()
             )
-            let reply = try await assistant.answer(question: trimmed, record: record)
-            if var latest = records.first(where: { $0.id == record.id }) {
-                latest.qaMessages.append(
-                    QAMessage(
-                        role: .assistant,
-                        content: reply,
-                        trustLevel: .aiGenerated,
-                        sourceLabel: "接口: \(aiConfig.model)"
-                    )
-                )
-                latest.updatedAt = Date()
-                saveRecord(latest)
+            let reply = try await assistant.answer(question: trimmed, record: latestForPrompt)
+            let assistantMsg = QAMessage(
+                role: .assistant,
+                content: reply,
+                trustLevel: .aiGenerated,
+                sourceLabel: "接口: \(aiConfig.model)"
+            )
+            records = try historyStore.appendMessage(assistantMsg, to: record.id)
+            if let updated = records.first(where: { $0.id == record.id }) {
+                currentRecord = updated
             }
         } catch {
             errorMessage = error.localizedDescription
@@ -317,33 +322,48 @@ public final class AppState {
     }
 
     public func updateTaskContext(goal: String, confirmedSummary: String) {
-        guard var record = currentRecord else { return }
-        record.taskGoal = goal.trimmingCharacters(in: .whitespacesAndNewlines)
-        record.confirmedSummary = confirmedSummary.trimmingCharacters(in: .whitespacesAndNewlines)
-        record.updatedAt = Date()
-        saveRecord(record)
-        showToast("已更新任务目标与已确认结论")
+        guard let record = currentRecord else { return }
+        let trimmedGoal = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSummary = confirmedSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            records = try historyStore.updateTaskContext(
+                recordID: record.id,
+                goal: trimmedGoal,
+                confirmedSummary: trimmedSummary
+            )
+            if let updated = records.first(where: { $0.id == record.id }) {
+                currentRecord = updated
+            }
+            showToast("已更新任务目标与已确认结论")
+        } catch {
+            errorMessage = "更新任务上下文失败：\(error.localizedDescription)"
+        }
     }
 
     public func importExternalAIReply(_ replyText: String, sourceLabel: String) {
-        guard var record = currentRecord else { return }
+        guard let record = currentRecord else { return }
         let trimmed = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             errorMessage = "回填的外部 AI 回答为空。"
             return
         }
         let cleanSource = sourceLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-        record.qaMessages.append(
-            QAMessage(
-                role: .assistant,
-                content: trimmed,
-                trustLevel: .aiGenerated,
-                sourceLabel: cleanSource.isEmpty ? "外部 AI" : cleanSource
-            )
+        let resolvedSource = cleanSource.isEmpty ? "外部 AI" : cleanSource
+        let replyMsg = QAMessage(
+            role: .assistant,
+            content: trimmed,
+            trustLevel: .aiGenerated,
+            sourceLabel: resolvedSource
         )
-        record.updatedAt = Date()
-        saveRecord(record)
-        showToast("已回填 \(cleanSource.isEmpty ? "外部 AI" : cleanSource) 的回答")
+        do {
+            records = try historyStore.appendMessage(replyMsg, to: record.id)
+            if let updated = records.first(where: { $0.id == record.id }) {
+                currentRecord = updated
+            }
+            showToast("已回填 \(resolvedSource) 的回答")
+        } catch {
+            errorMessage = "保存回填回答失败：\(error.localizedDescription)"
+        }
     }
 
     public func toggleMessageConfirmation(messageID: UUID) {

@@ -125,4 +125,57 @@ final class TaskContextTests: XCTestCase {
         XCTAssertEqual(loaded.first?.confirmedMessages.count, 1)
         XCTAssertEqual(loaded.first?.unverifiedAIMessages.count, 0)
     }
+
+    func testExternalBackfillFlowsIntoNextContextPacketAndUpdatesAfterConfirmation() throws {
+        let store = HistoryStore(baseDirectory: tempDir)
+        let record = StudyRecord(
+            source: .shareExtension,
+            title: "Multi-AI Handoff",
+            segments: [BilingualSegment(original: "Structured concurrency scopes child tasks.", translated: "结构化并发限制子任务作用域。")],
+            qaMessages: [
+                QAMessage(role: .user, content: "这段话重点是什么？", trustLevel: .originalFact),
+                QAMessage(role: .assistant, content: "我的临时备注：需要对比 TaskGroup", trustLevel: .unverifiedNote, sourceLabel: "用户笔记")
+            ],
+            taskGoal: "理解 Swift 结构化并发"
+        )
+        try store.upsert(record)
+
+        let yuanbaoReply = QAMessage(
+            role: .assistant,
+            content: "子任务生命周期绑定到父任务作用域，避免任务泄漏。",
+            trustLevel: .aiGenerated,
+            sourceLabel: "元宝"
+        )
+        try store.appendMessage(yuanbaoReply, to: record.id)
+
+        guard let afterBackfill = store.load().first else {
+            return XCTFail("Expected saved record")
+        }
+        let nextPacketBeforeConfirm = PromptBuilder.buildPortableContextPacket(
+            record: afterBackfill,
+            question: "请基于上面继续解释 TaskGroup 的取消传播",
+            targetLabel: "千问"
+        )
+        XCTAssertTrue(nextPacketBeforeConfirm.contains("请作为「千问」协助我继续处理以下学习/阅读任务。"))
+        XCTAssertTrue(nextPacketBeforeConfirm.contains("[元宝 | AI生成·待核实] 子任务生命周期绑定到父任务作用域，避免任务泄漏。"))
+
+        try store.updateMessageTrustLevel(recordID: record.id, messageID: yuanbaoReply.id, trustLevel: .userConfirmed)
+        try store.updateTaskContext(
+            recordID: record.id,
+            goal: "理解 Swift 结构化并发与取消传播",
+            confirmedSummary: "已确认子任务生命周期绑定父任务作用域"
+        )
+
+        guard let afterConfirm = store.load().first else {
+            return XCTFail("Expected updated record")
+        }
+        XCTAssertEqual(afterConfirm.qaMessages.count, 3)
+        let nextPacketAfterConfirm = PromptBuilder.buildPortableContextPacket(
+            record: afterConfirm,
+            question: "给出一个最小代码示例"
+        )
+        XCTAssertTrue(nextPacketAfterConfirm.contains("【当前任务目标】\n理解 Swift 结构化并发与取消传播"))
+        XCTAssertTrue(nextPacketAfterConfirm.contains("【用户已确认的结论与进度】\n已确认子任务生命周期绑定父任务作用域"))
+        XCTAssertTrue(nextPacketAfterConfirm.contains("[元宝 | 用户已确认] 子任务生命周期绑定到父任务作用域，避免任务泄漏。"))
+    }
 }

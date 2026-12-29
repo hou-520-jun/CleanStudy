@@ -44,4 +44,69 @@ final class HistoryStoreTests: XCTestCase {
         let afterDelete = try store.delete(id: r2.id)
         XCTAssertEqual(afterDelete.count, 1)
     }
+
+    func testConcurrentUpsertsDoNotLoseRecordsAndStayFast() async throws {
+        let count = 16
+        let start = Date()
+
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for idx in 0..<count {
+                let dir = tempDir!
+                group.addTask {
+                    let store = HistoryStore(baseDirectory: dir)
+                    let record = StudyRecord(
+                        source: .manualText,
+                        title: "Concurrent Record \(idx)",
+                        segments: [BilingualSegment(original: "Item \(idx)", translated: "条目 \(idx)")]
+                    )
+                    try store.upsert(record)
+                }
+            }
+            try await group.waitForAll()
+        }
+
+        let elapsed = Date().timeIntervalSince(start)
+        let verifier = HistoryStore(baseDirectory: tempDir)
+        let loaded = verifier.load()
+        XCTAssertEqual(loaded.count, count)
+        XCTAssertLessThan(elapsed, 3.0)
+    }
+
+    func testConcurrentAppendMessagesDoNotLoseMessages() async throws {
+        let baseStore = HistoryStore(baseDirectory: tempDir)
+        let record = StudyRecord(
+            source: .shareExtension,
+            title: "Concurrent Messages",
+            segments: [BilingualSegment(original: "Hello", translated: "你好")]
+        )
+        try baseStore.upsert(record)
+
+        let count = 20
+        let start = Date()
+
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for idx in 0..<count {
+                let dir = tempDir!
+                let recordID = record.id
+                group.addTask {
+                    let store = HistoryStore(baseDirectory: dir)
+                    let msg = QAMessage(
+                        role: .assistant,
+                        content: "Reply \(idx)",
+                        trustLevel: .aiGenerated,
+                        sourceLabel: "AI-\(idx)"
+                    )
+                    try store.appendMessage(msg, to: recordID)
+                }
+            }
+            try await group.waitForAll()
+        }
+
+        let elapsed = Date().timeIntervalSince(start)
+        let loaded = baseStore.load()
+        let savedMessages = loaded.first?.qaMessages ?? []
+        XCTAssertEqual(savedMessages.count, count)
+        XCTAssertEqual(Set(savedMessages.map(\.content)).count, count)
+        XCTAssertLessThan(elapsed, 3.0)
+    }
 }

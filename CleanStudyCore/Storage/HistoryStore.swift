@@ -1,8 +1,28 @@
 import Foundation
+import Darwin
+
+private enum HistoryStoreLockRegistry {
+    private static let registryLock = NSLock()
+    private static var pathLocks: [String: NSLock] = [:]
+
+    static func lock(forPath path: String) -> NSLock {
+        registryLock.lock()
+        defer { registryLock.unlock() }
+        if let existing = pathLocks[path] {
+            return existing
+        }
+        let created = NSLock()
+        pathLocks[path] = created
+        return created
+    }
+}
 
 /// Local JSON persistence for recent study records (up to 200 items).
+/// Uses per-path NSLock + POSIX flock to guarantee atomic read-modify-write transactions
+/// across threads and extension/intent processes without NSFileCoordinator overhead.
 public final class HistoryStore: @unchecked Sendable {
     private let fileURL: URL
+    private let lockFileURL: URL
     private let fileManager: FileManager
     private let maxRecords: Int
 
@@ -14,67 +34,69 @@ public final class HistoryStore: @unchecked Sendable {
         self.fileManager = fileManager
         self.maxRecords = maxRecords
         let dir = baseDirectory ?? AppGroupConfig.containerDirectory(fileManager: fileManager)
-        self.fileURL = dir.appendingPathComponent("CleanStudyHistory", isDirectory: true)
-            .appendingPathComponent("history.json")
+        let historyDir = dir.appendingPathComponent("CleanStudyHistory", isDirectory: true)
+        self.fileURL = historyDir.appendingPathComponent("history.json")
+        self.lockFileURL = historyDir.appendingPathComponent("history.json.lock")
     }
 
     public func load() -> [StudyRecord] {
         guard fileManager.fileExists(atPath: fileURL.path) else {
             return []
         }
-        var data: Data?
-        let coordinator = NSFileCoordinator(filePresenter: nil)
-        var coordinationError: NSError?
-        coordinator.coordinate(readingItemAt: fileURL, options: [], error: &coordinationError) { url in
-            data = try? Data(contentsOf: url)
-        }
-        guard let loadedData = data else {
-            return []
-        }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        let decoded = (try? decoder.decode([StudyRecord].self, from: loadedData)) ?? []
-        return sortRecords(decoded)
+        return (try? withFileLock(exclusive: false) {
+            loadUnlocked()
+        }) ?? []
     }
 
     public func save(_ records: [StudyRecord]) throws {
-        let directory = fileURL.deletingLastPathComponent()
-        if !fileManager.fileExists(atPath: directory.path) {
-            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        _ = try withFileLock(exclusive: true) {
+            try saveUnlocked(records)
         }
-        let sorted = Array(sortRecords(records).prefix(maxRecords))
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(sorted)
+    }
 
-        let coordinator = NSFileCoordinator(filePresenter: nil)
-        var coordinationError: NSError?
-        var writeError: Error?
-        coordinator.coordinate(writingItemAt: fileURL, options: .forReplacing, error: &coordinationError) { url in
-            do {
-                try data.write(to: url, options: .atomic)
-            } catch {
-                writeError = error
+    @discardableResult
+    public func upsert(_ record: StudyRecord) throws -> [StudyRecord] {
+        try mutate { current in
+            if let index = current.firstIndex(where: { $0.id == record.id }) {
+                current[index] = record
+            } else {
+                current.insert(record, at: 0)
             }
+            return true
         }
-        if let coordinationError {
-            throw coordinationError
+    }
+
+    @discardableResult
+    public func delete(id: UUID) throws -> [StudyRecord] {
+        try mutate { current in
+            let originalCount = current.count
+            current.removeAll { $0.id == id }
+            return current.count != originalCount
         }
-        if let writeError {
-            throw writeError
+    }
+
+    @discardableResult
+    public func togglePin(id: UUID) throws -> [StudyRecord] {
+        try mutate { current in
+            guard let index = current.firstIndex(where: { $0.id == id }) else {
+                return false
+            }
+            current[index].isPinned.toggle()
+            current[index].updatedAt = Date()
+            return true
         }
     }
 
     @discardableResult
     public func appendMessage(_ message: QAMessage, to recordID: UUID) throws -> [StudyRecord] {
-        var current = load()
-        if let index = current.firstIndex(where: { $0.id == recordID }) {
+        try mutate { current in
+            guard let index = current.firstIndex(where: { $0.id == recordID }) else {
+                return false
+            }
             current[index].qaMessages.append(message)
             current[index].updatedAt = Date()
-            try save(current)
+            return true
         }
-        return sortRecords(Array(current.prefix(maxRecords)))
     }
 
     @discardableResult
@@ -83,45 +105,32 @@ public final class HistoryStore: @unchecked Sendable {
         messageID: UUID,
         trustLevel: KnowledgeTrustLevel
     ) throws -> [StudyRecord] {
-        var current = load()
-        if let rIdx = current.firstIndex(where: { $0.id == recordID }),
-           let mIdx = current[rIdx].qaMessages.firstIndex(where: { $0.id == messageID }) {
+        try mutate { current in
+            guard let rIdx = current.firstIndex(where: { $0.id == recordID }),
+                  let mIdx = current[rIdx].qaMessages.firstIndex(where: { $0.id == messageID }) else {
+                return false
+            }
             current[rIdx].qaMessages[mIdx].trustLevel = trustLevel
             current[rIdx].updatedAt = Date()
-            try save(current)
+            return true
         }
-        return sortRecords(Array(current.prefix(maxRecords)))
     }
 
     @discardableResult
-    public func upsert(_ record: StudyRecord) throws -> [StudyRecord] {
-        var current = load()
-        if let index = current.firstIndex(where: { $0.id == record.id }) {
-            current[index] = record
-        } else {
-            current.insert(record, at: 0)
-        }
-        try save(current)
-        return Array(sortRecords(current).prefix(maxRecords))
-    }
-
-    @discardableResult
-    public func delete(id: UUID) throws -> [StudyRecord] {
-        var current = load()
-        current.removeAll { $0.id == id }
-        try save(current)
-        return current
-    }
-
-    @discardableResult
-    public func togglePin(id: UUID) throws -> [StudyRecord] {
-        var current = load()
-        if let index = current.firstIndex(where: { $0.id == id }) {
-            current[index].isPinned.toggle()
+    public func updateTaskContext(
+        recordID: UUID,
+        goal: String,
+        confirmedSummary: String
+    ) throws -> [StudyRecord] {
+        try mutate { current in
+            guard let index = current.firstIndex(where: { $0.id == recordID }) else {
+                return false
+            }
+            current[index].taskGoal = goal
+            current[index].confirmedSummary = confirmedSummary
             current[index].updatedAt = Date()
+            return true
         }
-        try save(current)
-        return sortRecords(current)
     }
 
     public func clearAll() throws {
@@ -137,6 +146,69 @@ public final class HistoryStore: @unchecked Sendable {
                 || record.fullTranslatedText.localizedCaseInsensitiveContains(trimmed)
                 || record.qaMessages.contains { $0.content.localizedCaseInsensitiveContains(trimmed) }
         }
+    }
+
+    private func mutate(_ transform: (inout [StudyRecord]) -> Bool) throws -> [StudyRecord] {
+        try withFileLock(exclusive: true) {
+            var current = loadUnlocked()
+            if transform(&current) {
+                return try saveUnlocked(current)
+            }
+            return Array(sortRecords(current).prefix(maxRecords))
+        }
+    }
+
+    private func loadUnlocked() -> [StudyRecord] {
+        guard fileManager.fileExists(atPath: fileURL.path),
+              let data = try? Data(contentsOf: fileURL) else {
+            return []
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = (try? decoder.decode([StudyRecord].self, from: data)) ?? []
+        return sortRecords(decoded)
+    }
+
+    @discardableResult
+    private func saveUnlocked(_ records: [StudyRecord]) throws -> [StudyRecord] {
+        let directory = fileURL.deletingLastPathComponent()
+        if !fileManager.fileExists(atPath: directory.path) {
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let sorted = Array(sortRecords(records).prefix(maxRecords))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(sorted)
+        try data.write(to: fileURL, options: .atomic)
+        return sorted
+    }
+
+    private func withFileLock<T>(exclusive: Bool, _ body: () throws -> T) throws -> T {
+        let directory = lockFileURL.deletingLastPathComponent()
+        if !fileManager.fileExists(atPath: directory.path) {
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+
+        let canonicalPath = lockFileURL.standardizedFileURL.path
+        let processLock = HistoryStoreLockRegistry.lock(forPath: canonicalPath)
+        processLock.lock()
+        defer { processLock.unlock() }
+
+        let fd = open(canonicalPath, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+        guard fd >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { close(fd) }
+
+        let operation = exclusive ? LOCK_EX : LOCK_SH
+        while flock(fd, operation) != 0 {
+            if errno == EINTR { continue }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { _ = flock(fd, LOCK_UN) }
+
+        return try body()
     }
 
     private func sortRecords(_ records: [StudyRecord]) -> [StudyRecord] {
