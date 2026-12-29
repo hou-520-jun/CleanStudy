@@ -6,9 +6,16 @@ xcuserdata/
 DerivedData/
 build/
 .build/
+.swiftpm/
+*.xcresult/
 *.ipa
 *.dSYM.zip
 *.dSYM
+
+# Python / Script caches & logs
+__pycache__/
+*.pyc
+*.log
 
 # macOS / Windows
 .DS_Store
@@ -16,4 +23,5 @@ Thumbs.db
 
 # Local secrets / env
 .env
+.env.*
 *.local.xcconfig
