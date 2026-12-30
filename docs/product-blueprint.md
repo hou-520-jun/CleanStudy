@@ -38,9 +38,9 @@
 | --- | --- | --- | --- |
 | 1 | **智能内容识别与操作建议** | **V1.6 已建立基础模型与本地识别引擎**（`ContentRecognitionModels` / `LocalContentRecognizer`），尚未接入 SwiftUI 主流程 | 接入工具入口与 Share Extension，在用户导入后自动给出多标签识别与匹配建议操作 |
 | 2 | **个人知识库** | 已有 `StudyRecord` 与 `HistoryStore` 本地记录基础（V1.5），知识库结构为**未来规划** | 增加主题分类、标签体系、知识卡片提炼、收藏与检索视图 |
-| 3 | **多 AI 对比回答** | 已有 `QAMessage.sourceLabel`、`KnowledgeTrustLevel` 与 `ContextPacket` 协议（V1.5），对比界面为**未来规划** | 在同一任务下展示多个 AI（如千问、豆包、元宝、ChatGPT、Gemini、本地/自定义接口）回答并支持并排对照与采信 |
+| 3 | **多 AI 对比回答与协作** | 已有 `QAMessage.sourceLabel`、`KnowledgeTrustLevel` 与 `ContextPacket` 协议（V1.5），对比界面为**未来规划** | 在同一任务下展示多个 AI（如千问、豆包、元宝、ChatGPT、Gemini、本地/自定义接口）回答并支持并排对照与采信 |
 | 4 | **智能剪贴板** | 已有手动剪贴板读取入口，智能识别联动为**未来规划** | 在用户主动触发粘贴或进入前台时识别内容类型并推荐下一步操作（不做后台静默监听） |
-| 5 | **学习模式** | 已有 `AIQuickAction` 提示词模板基础，交互式学习流为**未来规划** | 围绕题目引导、词汇巩固、公式概念拆解与间隔复习提供分步学习体验 |
+| 5 | **交互式学习模式** | 已有 `AIQuickAction` 提示词模板基础，交互式学习流为**未来规划** | 围绕题目引导、词汇巩固、公式概念拆解与间隔复习提供分步学习体验 |
 | 6 | **AI 连接器能力中心** | **V1.6 已建立能力描述模型与初始登记表**（`AIConnectorDescriptor` / `AIConnectorRegistry`），真实 App 跳转与真机验证**待后续完成** | 统一管理已安装 AI App 与 API 接口的能力状态、平台差异与用户偏好路由 |
 | 7 | **隐私保护中心** | 已有 API Key 仅存 Keychain 与外发前 Prompt 预览基础，独立隐私中心为**未来规划** | 提供数据来源追溯、外发内容明示确认、敏感信息脱敏提示与本地数据清理控制 |
 
@@ -98,7 +98,7 @@
 
 ## 7. 分阶段研发路线
 
-1. **已完成并经云端 CI / 单测验证（V1.0 – V1.5）**
+1. **已完成并经云端 CI / 单测验证（V1 – V1.5）**
    - Vision OCR + `ParagraphMerger` 段落重组；
    - Apple 离线翻译接入 + 可选 OpenAI 兼容翻译/问答接口；
    - `StudyRecord`、`KnowledgeTrustLevel`、`ContextPacket` 便携上下文包、外部 AI 回答回填与 `HistoryStore` 跨进程并发安全事务（`NSLock` + `flock`）。
