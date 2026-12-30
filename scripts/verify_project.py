@@ -12,6 +12,7 @@ def check_required_files(errors: list[str]) -> None:
         "project.yml",
         ".github/workflows/ios-build.yml",
         "README.md",
+        "docs/product-blueprint.md",
         "CleanStudy/Info.plist",
         "CleanStudy/CleanStudy.entitlements",
         "CleanStudy/CleanStudyApp.swift",
@@ -22,10 +23,14 @@ def check_required_files(errors: list[str]) -> None:
         "CleanStudyShareExtension/CleanStudyShareExtension.entitlements",
         "CleanStudyShareExtension/ShareViewController.swift",
         "CleanStudyCore/Models/StudyModels.swift",
+        "CleanStudyCore/Models/ContentRecognitionModels.swift",
+        "CleanStudyCore/Models/AIConnectorModels.swift",
         "CleanStudyCore/Services/ParagraphMerger.swift",
         "CleanStudyCore/Services/VisionOCRService.swift",
         "CleanStudyCore/Services/TranslationService.swift",
         "CleanStudyCore/Services/AIAssistantService.swift",
+        "CleanStudyCore/Services/ContentRecognitionService.swift",
+        "CleanStudyCore/Services/AIConnectorRegistry.swift",
         "CleanStudyCore/Storage/AppGroupConfig.swift",
         "CleanStudyCore/Storage/AppGroupInbox.swift",
         "CleanStudyCore/Storage/HistoryStore.swift",
@@ -35,6 +40,9 @@ def check_required_files(errors: list[str]) -> None:
         "CleanStudyTests/HistoryStoreTests.swift",
         "CleanStudyTests/AppGroupInboxTests.swift",
         "CleanStudyTests/AIAssistantTests.swift",
+        "CleanStudyTests/TaskContextTests.swift",
+        "CleanStudyTests/ContentRecognitionTests.swift",
+        "CleanStudyTests/AIConnectorTests.swift",
     ]
     for rel in required:
         if not (ROOT / rel).is_file():
