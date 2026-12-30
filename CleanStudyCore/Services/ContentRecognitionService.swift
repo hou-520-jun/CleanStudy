@@ -62,7 +62,7 @@ public struct LocalContentRecognizer: ContentRecognizing, Sendable {
 
         let textForEnglish = prepareTextForEnglishEvaluation(
             trimmed,
-            stripCodeCommentsAndStrings: (codeMatch?.score ?? 0) >= 0.55
+            stripCodeSyntax: (codeMatch?.score ?? 0) >= 0.55
         )
         let englishMatch = evaluateEnglishPassage(textForEnglish)
 
@@ -425,10 +425,11 @@ public struct LocalContentRecognizer: ContentRecognizing, Sendable {
         }
     }
 
-    private func prepareTextForEnglishEvaluation(_ text: String, stripCodeCommentsAndStrings: Bool) -> String {
-        guard stripCodeCommentsAndStrings else { return text }
+    private func prepareTextForEnglishEvaluation(_ text: String, stripCodeSyntax: Bool) -> String {
+        guard stripCodeSyntax else { return text }
         var stripped = text
         let patterns = [
+            "```[\\s\\S]*?```",
             "//.*",
             "/\\*[\\s\\S]*?\\*/",
             "(?m)#.*",
@@ -441,7 +442,27 @@ public struct LocalContentRecognizer: ContentRecognizing, Sendable {
                 stripped = regex.stringByReplacingMatches(in: stripped, range: range, withTemplate: " ")
             }
         }
-        return stripped
+
+        // Exclude remaining lines that are clearly code statements/identifiers rather than English prose.
+        let codeLineIndicators = [
+            "func ", "struct ", "class ", "enum ", "protocol ", "extension ",
+            "import ", "def ", "let ", "var ", "const ", "val ", "return ", "guard ",
+            "->", "=>", "::", "{", "}", "==", "!=", "&&", "||"
+        ]
+        let proseLines = stripped
+            .components(separatedBy: .newlines)
+            .filter { line in
+                let trimmedLine = line.trimmingCharacters(in: .whitespaces)
+                guard !trimmedLine.isEmpty else { return false }
+                if codeLineIndicators.contains(where: { trimmedLine.contains($0) }) {
+                    return false
+                }
+                if trimmedLine.hasSuffix(";") {
+                    return false
+                }
+                return true
+            }
+        return proseLines.joined(separator: " ")
     }
 
     private func removeURLs(from text: String) -> String {
